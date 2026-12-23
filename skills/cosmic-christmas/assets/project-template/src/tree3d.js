@@ -21,6 +21,22 @@ export const TREE_PALETTE = {
   violet: new THREE.Color('#b49cff'),
 };
 
+// 温柔梦幻粉红爱心配色：柔玫 / 樱粉 / 奶粉 / 柔白 / 淡丁香（低饱和、偏高明度）
+export const HEART_PALETTE = {
+  rose: new THREE.Color('#ff9ec9'),
+  pink: new THREE.Color('#ffc0e0'),
+  lightPink: new THREE.Color('#ffdff0'),
+  cream: new THREE.Color('#fff8fc'),
+  lilac: new THREE.Color('#ffd2f5'),
+};
+
+// 边缘羽化雾：低亮度柔粉，加法混合下像淡淡粉雾，柔和融入深蓝背景
+export const HEART_MIST_PALETTE = {
+  rose: new THREE.Color('#6b3a5c'),
+  lilac: new THREE.Color('#5a3a6e'),
+  cream: new THREE.Color('#7a5a70'),
+};
+
 const DEFAULT_HEIGHT = 5.7;
 const DEFAULT_RADIUS = 2.05;
 const DEFAULT_LAYERS = 9;
@@ -102,22 +118,79 @@ export function conePosition(
   };
 }
 
+/**
+ * 生成爱心内部/边缘的一个点：隐式心形方程 + 面积均匀拒绝采样 + 边缘羽化 + 薄 3D 厚度。
+ * 靠近轮廓处按概率衰减密度，让边界自然渐隐；约 26% 粒子化作外溢粉雾（mist=true），
+ * 模糊心形与背景的界线，整体更梦幻，同时不会在中轴堆出亮线。
+ * @param {number} scale 爱心整体尺寸
+ */
+export function heartPosition(scale = 2.3) {
+  let x = 0, y = 0;
+  for (let iter = 0; iter < 80; iter++) {
+    x = (Math.random() * 2 - 1) * 1.18;
+    y = -1.05 + Math.random() * 2.35;
+    const a = x * x + y * y - 1;
+    const f = a * a * a - x * x * y * y * y;   // ≤0 在心形内，越接近 0 越靠边
+    if (f <= 0) {
+      const interior = Math.min(1, -f / 0.32); // 0=边缘, 1=较内部
+      if (Math.random() > 0.26 + 0.74 * interior) continue; // 边缘渐稀，羽化轮廓
+      break;
+    }
+  }
+
+  const mist = Math.random() < 0.26;
+  let px = x, py = y, pz = (Math.random() - 0.5) * 0.14;
+  if (mist) {
+    // 外溢柔光雾：径向轻微扩张 + 高斯抖动，让轮廓与背景自然交融
+    const spread = 1.0 + Math.pow(Math.random(), 1.5) * 0.45;
+    const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 0.22;
+    px = x * spread + gauss();
+    py = y * spread + gauss();
+    pz = (Math.random() - 0.5) * 0.55;
+  }
+  return {
+    x: px * scale,
+    y: py * scale - 0.12,
+    z: pz * scale,
+    mist,
+  };
+}
+
+/** 按羽化/主体返回温柔亮粉或淡雾粉 */
+export function heartColorFor(mist) {
+  if (mist) {
+    const r = Math.random();
+    return r < 0.55 ? HEART_MIST_PALETTE.rose
+      : r < 0.85 ? HEART_MIST_PALETTE.lilac
+      : HEART_MIST_PALETTE.cream;
+  }
+  const hr = Math.random();
+  if (hr < 0.32) return HEART_PALETTE.rose;
+  else if (hr < 0.60) return HEART_PALETTE.pink;
+  else if (hr < 0.82) return HEART_PALETTE.lightPink;
+  else if (hr < 0.94) return HEART_PALETTE.lilac;
+  else return HEART_PALETTE.cream;
+}
+
 /** 粒子 ShaderMaterial：支持逐粒子大小 + 柔光圆点，避免方块粒子 */
 function createParticleMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uScale: { value: 300 },
       uOpacity: { value: 1 },
+      uHeart: { value: 0 },
     },
     vertexShader: /* glsl */ `
       attribute float aSize;
       attribute vec3 color;
       varying vec3 vColor;
       uniform float uScale;
+      uniform float uHeart;
       void main() {
         vColor = color;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * uScale / max(-mv.z, 0.001);
+        // 爱心态粒子略微放大，视觉更饱满
+        gl_PointSize = aSize * uScale * (1.0 + uHeart * 0.24) / max(-mv.z, 0.001);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -159,8 +232,10 @@ export function createParticleTree(scene, options = {}) {
   function buildSystem(count, sizeRange, opacity) {
     const treePositions = new Float32Array(count * 3);
     const spacePositions = new Float32Array(count * 3);
+    const heartPositions = new Float32Array(count * 3);
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
+    const heartColors = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
 
     const geometry = new THREE.BufferGeometry();
@@ -179,8 +254,10 @@ export function createParticleTree(scene, options = {}) {
       count,
       treePositions,
       spacePositions,
+      heartPositions,
       positions,
       colors,
+      heartColors,
       sizes,
       geometry,
       material,
@@ -219,6 +296,12 @@ export function createParticleTree(scene, options = {}) {
     main.spacePositions[idx + 1] = dir.y * dist * 0.8;
     main.spacePositions[idx + 2] = dir.z * dist;
 
+    // 爱心态：梦幻粉红爱心
+    const hp = heartPosition(2.3);
+    main.heartPositions[idx] = hp.x;
+    main.heartPositions[idx + 1] = hp.y;
+    main.heartPositions[idx + 2] = hp.z;
+
     // 从散开态开始，形成"汇聚成树"的开场
     main.positions[idx] = main.spacePositions[idx];
     main.positions[idx + 1] = main.spacePositions[idx + 1];
@@ -240,6 +323,12 @@ export function createParticleTree(scene, options = {}) {
     main.colors[idx] = c.r;
     main.colors[idx + 1] = c.g;
     main.colors[idx + 2] = c.b;
+
+    // 爱心配色：温柔亮粉主体 + 边缘柔雾
+    const hc = heartColorFor(hp.mist);
+    main.heartColors[idx] = hc.r;
+    main.heartColors[idx + 1] = hc.g;
+    main.heartColors[idx + 2] = hc.b;
 
     main.sizes[i] =
       main.sizeRange[0] +
@@ -269,10 +358,20 @@ export function createParticleTree(scene, options = {}) {
     sparkles.positions[idx + 1] = sparkles.spacePositions[idx + 1];
     sparkles.positions[idx + 2] = sparkles.spacePositions[idx + 2];
 
+    const shp = heartPosition(2.3);
+    sparkles.heartPositions[idx] = shp.x;
+    sparkles.heartPositions[idx + 1] = shp.y;
+    sparkles.heartPositions[idx + 2] = shp.z;
+
     const c = Math.random() > 0.45 ? TREE_PALETTE.gold : TREE_PALETTE.white;
     sparkles.colors[idx] = c.r;
     sparkles.colors[idx + 1] = c.g;
     sparkles.colors[idx + 2] = c.b;
+    const shc = shp.mist ? HEART_MIST_PALETTE.cream
+      : (Math.random() > 0.5 ? HEART_PALETTE.cream : HEART_PALETTE.lightPink);
+    sparkles.heartColors[idx] = shc.r;
+    sparkles.heartColors[idx + 1] = shc.g;
+    sparkles.heartColors[idx + 2] = shc.b;
     sparkles.sizes[i] =
       sparkles.sizeRange[0] +
       Math.random() * (sparkles.sizeRange[1] - sparkles.sizeRange[0]);
@@ -321,8 +420,10 @@ export function createParticleTree(scene, options = {}) {
   const ribbonDotCount = 160;
   const rdTree = new Float32Array(ribbonDotCount * 3);
   const rdSpace = new Float32Array(ribbonDotCount * 3);
+  const rdHeart = new Float32Array(ribbonDotCount * 3);
   const rdPos = new Float32Array(ribbonDotCount * 3);
   const rdColor = new Float32Array(ribbonDotCount * 3);
+  const rdHeartColor = new Float32Array(ribbonDotCount * 3);
   const rdSize = new Float32Array(ribbonDotCount);
   const rdGeo = new THREE.BufferGeometry();
   rdGeo.setAttribute('position', new THREE.BufferAttribute(rdPos, 3));
@@ -337,8 +438,10 @@ export function createParticleTree(scene, options = {}) {
     count: ribbonDotCount,
     treePositions: rdTree,
     spacePositions: rdSpace,
+    heartPositions: rdHeart,
     positions: rdPos,
     colors: rdColor,
+    heartColors: rdHeartColor,
     sizes: rdSize,
     geometry: rdGeo,
     material: rdMat,
@@ -367,10 +470,19 @@ export function createParticleTree(scene, options = {}) {
     rdPos[idx + 1] = rdSpace[idx + 1];
     rdPos[idx + 2] = rdSpace[idx + 2];
 
+    const rhp = heartPosition(2.3);
+    rdHeart[idx] = rhp.x;
+    rdHeart[idx + 1] = rhp.y;
+    rdHeart[idx + 2] = rhp.z;
+
     const c = Math.random() > 0.4 ? TREE_PALETTE.gold : TREE_PALETTE.white;
     rdColor[idx] = c.r;
     rdColor[idx + 1] = c.g;
     rdColor[idx + 2] = c.b;
+    const rhc = heartColorFor(rhp.mist);
+    rdHeartColor[idx] = rhc.r;
+    rdHeartColor[idx + 1] = rhc.g;
+    rdHeartColor[idx + 2] = rhc.b;
     rdSize[i] = 0.06 + Math.random() * 0.05;
   }
 
@@ -402,8 +514,10 @@ export function createParticleTree(scene, options = {}) {
     s.position.set(p.x, p.y, p.z);
     const size = 0.16 + Math.random() * 0.26;
     s.scale.set(size, size, 1);
+    const cachedHeart = heartPosition(2.3);
     s.userData = {
       treePos: s.position.clone(),
+      heartPos: new THREE.Vector3(cachedHeart.x, cachedHeart.y, cachedHeart.z),
       phase: Math.random() * Math.PI * 2,
       speed: 0.6 + Math.random() * 1.2,
       baseSize: size,
@@ -444,6 +558,20 @@ export function createParticleTree(scene, options = {}) {
   halo.scale.set(2.1, 2.1, 1);
   group.add(halo);
 
+  // 爱心背后的柔粉雾光：仅在爱心态淡入，让心形边界与深蓝背景朦胧交融
+  const heartHazeMat = new THREE.SpriteMaterial({
+    map: haloTex,
+    color: 0xffa8d8,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const heartHaze = new THREE.Sprite(heartHazeMat);
+  heartHaze.position.set(0, -0.1, -1.1);
+  heartHaze.scale.set(8.6, 7.6, 1);
+  group.add(heartHaze);
+
   const topStarLight = new THREE.PointLight(0xffdfae, 3.2, 7);   // 稍微调暗（原 4）
   topStarLight.position.copy(topStar.position);
   group.add(topStarLight);
@@ -459,7 +587,9 @@ export function createParticleTree(scene, options = {}) {
   const nebTree = new Float32Array(nebulaCount * 3);
   const nebPos = new Float32Array(nebulaCount * 3);
   const nebSpace = new Float32Array(nebulaCount * 3);
+  const nebHeart = new Float32Array(nebulaCount * 3);
   const nebColor = new Float32Array(nebulaCount * 3);
+  const nebHeartColor = new Float32Array(nebulaCount * 3);
   const nebSize = new Float32Array(nebulaCount);
   const nebGeo = new THREE.BufferGeometry();
   nebGeo.setAttribute('position', new THREE.BufferAttribute(nebPos, 3));
@@ -494,20 +624,32 @@ export function createParticleTree(scene, options = {}) {
     nebPos[idx + 1] = nebSpace[idx + 1];
     nebPos[idx + 2] = nebSpace[idx + 2];
 
+    const nhp = heartPosition(2.3);
+    nebHeart[idx] = nhp.x;
+    // 星云组整体下沉了 -height/2，这里补偿回来，爱心才不会掉到树底下方
+    nebHeart[idx + 1] = nhp.y - nebulaGroup.position.y;
+    nebHeart[idx + 2] = nhp.z;
+
     const c = arm === 1
       ? TREE_PALETTE.iceBlue
       : Math.random() > 0.5 ? TREE_PALETTE.gold : TREE_PALETTE.warmGold;
     nebColor[idx] = c.r;
     nebColor[idx + 1] = c.g;
     nebColor[idx + 2] = c.b;
+    const nhc = heartColorFor(nhp.mist);
+    nebHeartColor[idx] = nhc.r;
+    nebHeartColor[idx + 1] = nhc.g;
+    nebHeartColor[idx + 2] = nhc.b;
     nebSize[i] = 0.02 + Math.random() * 0.07;
   }
   systems.push({
     count: nebulaCount,
     treePositions: nebTree,
     spacePositions: nebSpace,
+    heartPositions: nebHeart,
     positions: nebPos,
     colors: nebColor,
+    heartColors: nebHeartColor,
     sizes: nebSize,
     geometry: nebGeo,
     material: nebMat,
@@ -523,6 +665,10 @@ export function createParticleTree(scene, options = {}) {
   let spread = 1;          // 开局散开，动画汇聚成树
   let targetSpread = 0;
   let rotationSpeed = 0.14;
+  let heart = 0;           // 爱心态进度 0..1（由外部平滑驱动）
+  let targetHeart = 0;
+  let ribbonDotRotation = 0;  // 光带光点自转角（爱心态暂停，避免轮廓突变）
+  let nebulaRotation = 0;     // 底部星云自转角（爱心态暂停，避免薄心形被转成侧面）
   let disposed = false;
 
   function setSpread(value) {
@@ -530,6 +676,9 @@ export function createParticleTree(scene, options = {}) {
   }
   function setRotationSpeed(value) {
     rotationSpeed = value;
+  }
+  function setHeart(value) {
+    targetHeart = THREE.MathUtils.clamp(value, 0, 1);
   }
 
   /** 注入照片采样粒子：与树体共用聚散逻辑 */
@@ -546,12 +695,36 @@ export function createParticleTree(scene, options = {}) {
     const points = new THREE.Points(geometry, material);
     points.frustumCulled = false;
     group.add(points);
+    // 照片粒子也生成爱心态位置与粉色配色（保留照片色彩作点缀）
+    const heartPositions = new Float32Array(count * 3);
+    const heartColors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const k = i * 3;
+      const hp = heartPosition(2.3);
+      heartPositions[k] = hp.x;
+      heartPositions[k + 1] = hp.y;
+      heartPositions[k + 2] = hp.z;
+      // 一半保留照片原色、一半温柔粉雾，兼顾辨识度与梦幻氛围
+      const pc = Math.random() < 0.5 ? heartColorFor(hp.mist) : null;
+      if (pc) {
+        heartColors[k] = pc.r;
+        heartColors[k + 1] = pc.g;
+        heartColors[k + 2] = pc.b;
+      } else {
+        heartColors[k] = colors[k];
+        heartColors[k + 1] = colors[k + 1];
+        heartColors[k + 2] = colors[k + 2];
+      }
+    }
+
     const sys = {
       count,
       treePositions: new Float32Array(treePositions),
       spacePositions: new Float32Array(spacePositions),
+      heartPositions,
       positions,
       colors: new Float32Array(colors),
+      heartColors,
       sizes: new Float32Array(sizes),
       geometry,
       material,
@@ -580,60 +753,99 @@ export function createParticleTree(scene, options = {}) {
     const t = elapsed ?? performance.now() * 0.001;
 
     spread += (targetSpread - spread) * (1 - Math.exp(-4.2 * dt));
+    heart += (targetHeart - heart) * (1 - Math.exp(-4.5 * dt));
 
-    // 所有粒子系统统一做树↔宇宙尘插值
+    // 所有粒子系统统一做 树 ↔ 宇宙尘 插值，再向 爱心 形变
     for (const sys of systems) {
       const arr = sys.geometry.attributes.position.array;
+      const col = sys.geometry.attributes.color.array;
       const tp = sys.treePositions;
       const sp = sys.spacePositions;
+      const hp = sys.heartPositions;
+      const baseCol = sys.colors;
+      const hCol = sys.heartColors;
       for (let i = 0; i < sys.count; i++) {
         const k = i * 3;
-        const x = tp[k] + (sp[k] - tp[k]) * spread;
-        const y = tp[k + 1] + (sp[k + 1] - tp[k + 1]) * spread;
-        const z = tp[k + 2] + (sp[k + 2] - tp[k + 2]) * spread;
+        // 先算树/散开混合位置
+        const bx = tp[k] + (sp[k] - tp[k]) * spread;
+        const by = tp[k + 1] + (sp[k + 1] - tp[k + 1]) * spread;
+        const bz = tp[k + 2] + (sp[k + 2] - tp[k + 2]) * spread;
+        // 再向爱心位置插值（爱心态优先，覆盖聚散位置）
+        const x = bx + (hp[k] - bx) * heart;
+        const y = by + (hp[k + 1] - by) * heart;
+        const z = bz + (hp[k + 2] - bz) * heart;
         arr[k] += (x - arr[k]) * 0.14;
         arr[k + 1] += (y - arr[k + 1]) * 0.14;
         arr[k + 2] += (z - arr[k + 2]) * 0.14;
+        // 颜色向粉色爱心配色插值
+        col[k] = baseCol[k] + (hCol[k] - baseCol[k]) * heart;
+        col[k + 1] = baseCol[k + 1] + (hCol[k + 1] - baseCol[k + 1]) * heart;
+        col[k + 2] = baseCol[k + 2] + (hCol[k + 2] - baseCol[k + 2]) * heart;
       }
       sys.geometry.attributes.position.needsUpdate = true;
+      sys.geometry.attributes.color.needsUpdate = true;
+      sys.material.uniforms.uHeart.value = heart;
+      // 散开时会变淡；爱心态恢复满亮度，保证饱满匀称
+      const spreadFade = sys.isNebula ? 1 : 0.35 + (1 - spread) * 0.65;
       sys.material.uniforms.uOpacity.value =
-        sys.baseOpacity * (sys.isNebula ? 1 : 0.35 + (1 - spread) * 0.65);
+        sys.baseOpacity * (spreadFade + (1 - spreadFade) * heart);
     }
 
-    // 光带随聚散淡入淡出、缓慢旋转
-    ribbonGroup.visible = spread < 0.96;
+    // 光带随聚散淡入淡出、缓慢旋转；爱心态时淡出，避免金色破坏粉色氛围
+    ribbonGroup.visible = spread < 0.96 && heart < 0.9;
     ribbons.forEach((rb, i) => {
-      rb.material.opacity = (0.5 - i * 0.1) * (1 - spread) * (0.8 + Math.sin(t * 2 + i) * 0.2);
+      rb.material.opacity = (0.5 - i * 0.1) * (1 - spread) * (1 - heart) * (0.8 + Math.sin(t * 2 + i) * 0.2);
     });
-    ribbonDots.rotation.y = t * 0.05;
+    // 爱心态停止光点自转，保持爱心轮廓稳定（累加式，避免角度跳变）
+    ribbonDotRotation += 0.05 * dt * (1 - heart);
+    ribbonDots.rotation.y = ribbonDotRotation;
 
     // 星形挂饰：聚合时归位、散开时向外飘散，但始终显示并忽明忽暗
-    hangingStars.forEach((s) => {
+    hangingStars.forEach((s, i) => {
       const d = s.userData;
       const target = d.treePos.clone().multiplyScalar(1 + spread * 1.9);
+      // 爱心态：挂饰星也飘向爱心区域（用缓存目标点，避免抖动）
+      if (heart > 0.001) target.lerp(d.heartPos, heart);
       s.position.lerp(target, 0.1);
       // 忽明忽暗：散开时依然闪烁可见，不再衰减到接近 0
       const twinkle = 0.45 + 0.55 * (Math.sin(t * d.speed + d.phase) + 1) / 2;
-      s.material.opacity = twinkle * (1 - spread * 0.25);
+      s.material.opacity = twinkle * (1 - spread * 0.25) * (1 - heart * 0.55);
+      // 爱心态染成温柔亮粉系
+      const starPink = i % 3 === 0 ? 0xfff8fc : (i % 2 === 0 ? 0xffc8e6 : 0xffa8d2);
+      s.material.color.setHex(0xffffff).lerp(new THREE.Color(starPink), heart);
       const sc = d.baseSize * (0.8 + twinkle * 0.5);
       s.scale.set(sc, sc, 1);
     });
 
-    // 底部星云持续旋转
-    nebulaGroup.rotation.y = -t * 0.08;
+    // 底部星云持续旋转；爱心态暂停，避免心形薄片被转成侧面形成亮线
+    nebulaRotation += -0.08 * dt * (1 - heart);
+    nebulaGroup.rotation.y = nebulaRotation;
 
     // 顶部大星：始终显示、缓慢摆动 + 忽明忽暗（散开时不隐藏）
     topStar.material.rotation = Math.sin(t * 0.6) * 0.12;
     const pulse = 1 + Math.sin(t * 2.3) * 0.1;
     const ts = TOP_STAR_SIZE * pulse * (1 - spread * 0.15);   // 散开时只轻微缩小，不消失
     topStar.scale.set(ts, ts, 1);
-    topStarMat.opacity = 0.72 + (Math.sin(t * 2.3) + 1) * 0.13;   // 忽明忽暗，基准稍暗
+    topStarMat.opacity = (0.72 + (Math.sin(t * 2.3) + 1) * 0.13) * (1 - heart);
     topStar.visible = true;                                       // 散开时依然在页面中
+    // 爱心态：顶星与光晕淡出，避免中央出现亮团，让爱心纯由匀称粒子构成
+    const starHome = new THREE.Vector3(0, height / 2 + 0.36, 0);
+    const starHeartHome = new THREE.Vector3(0, 2.15, 0);
+    topStar.position.lerp(starHome.clone().lerp(starHeartHome, heart), 0.12);
+    topStarMat.color.setHex(0xfff3dc).lerp(new THREE.Color(0xff6fae), heart);
+    halo.position.copy(topStar.position);
     halo.visible = true;
     const hs = 2.1 * (1 + Math.sin(t * 2) * 0.12);
     halo.scale.set(hs, hs, 1);
-    haloMat.opacity = 0.3 + (Math.sin(t * 2) + 1) * 0.1;
-    topStarLight.intensity = 2.6 + Math.sin(t * 2.3) * 1;
+    haloMat.color.setHex(0xffe6c0).lerp(new THREE.Color(0xff9fd0), heart);
+    haloMat.opacity = (0.3 + (Math.sin(t * 2) + 1) * 0.1) * (1 - heart);
+    topStarLight.color.setHex(0xffdfae).lerp(new THREE.Color(0xff6fae), heart);
+    topStarLight.position.copy(topStar.position);
+    topStarLight.intensity = (2.6 + Math.sin(t * 2.3) * 1) * (1 - heart * 0.85);
+
+    // 爱心背后柔粉雾光随爱心态淡入，让边界与背景朦胧交融
+    heartHazeMat.opacity = heart * (0.24 + Math.sin(t * 1.1) * 0.04);
+    heartHaze.scale.set(8.6 + Math.sin(t * 0.8) * 0.35, 7.6 + Math.cos(t * 0.7) * 0.3, 1);
 
     // 旋转由外部协调层统一控制，避免与手势旋转叠加
     group.userData.rotationSpeed = rotationSpeed;
@@ -656,6 +868,7 @@ export function createParticleTree(scene, options = {}) {
     });
     topStarMat.dispose();
     haloMat.dispose();
+    heartHazeMat.dispose();
     haloTex.dispose();
     starTex.dispose();
     group.removeFromParent();
@@ -670,10 +883,12 @@ export function createParticleTree(scene, options = {}) {
     palette: TREE_PALETTE,
     setSpread,
     setRotationSpeed,
+    setHeart,
     addPhotoParticles,
     removePhotoParticles,
     update,
     dispose,
     get spread() { return spread; },
+    get heart() { return heart; },
   };
 }

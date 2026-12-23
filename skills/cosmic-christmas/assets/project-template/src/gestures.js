@@ -10,6 +10,7 @@ import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
  *  - 单手移动 → 旋转
  *  - 双手距离 → 缩放
  *  - 拇指+食指捏合 → 选照片（由 photo3d 处理）
+ *  - 伸出食指（比1）→ 粒子变成梦幻粉色爱心（由 tree3d 处理）
  */
 
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
@@ -31,6 +32,11 @@ export function createGestureController(video, onStatus) {
   // ---- 挥手检测状态（张开手掌快速左右挥动 → 换下一张照片）----
   let waveSamples = [];           // 手掌 x 历史 { x, t }
   let waveCooldownUntil = 0;      // 冷却截止时间戳
+
+  // ---- 比1（伸出食指）检测状态（→ 粒子变粉色爱心）----
+  let oneSmooth = 0;              // 比1置信度平滑值
+  let oneState = false;           // 比1稳定状态（滞回）
+  let oneCooldownUntil = 0;       // 状态切换冷却
 
   function report(msg) {
     if (onStatus) onStatus(msg);
@@ -107,6 +113,25 @@ export function createGestureController(video, onStatus) {
   }
 
   /**
+   * 比1检测：食指伸直，其余四指基本收拢。
+   * 允许最多一根手指偶尔被误判为伸直（MediaPipe 在侧光/角度偏时易抖动），
+   * 拇指收拢判据也放宽，兼顾灵敏度与不误触握拳/张掌/捏合。
+   */
+  function isOneFinger(lm) {
+    const indexExt = fingerExtended(lm, 8, 6, 5);
+    const middleExt = fingerExtended(lm, 12, 10, 9);
+    const ringExt = fingerExtended(lm, 16, 14, 13);
+    const pinkyExt = fingerExtended(lm, 20, 18, 17);
+    // 三指中至少两根收拢，且食指必须伸直
+    const othersCurled = [middleExt, ringExt, pinkyExt].filter((v) => !v).length >= 2;
+    // 拇指收拢：指尖靠近小指根部或食指根部（不同手型/朝向都覆盖）
+    const thumbCurled =
+      Math.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y) < 0.125 ||
+      Math.hypot(lm[4].x - lm[5].x, lm[4].y - lm[5].y) < 0.095;
+    return indexExt && othersCurled && thumbCurled;
+  }
+
+  /**
    * 挥手检测：张开手掌快速左右挥动 → 换下一张照片
    * 判定条件：手掌处于张开状态 + 短时间内横向总行程够大 + 至少一个来回反转 + 过了冷却。
    * 用总行程而非净位移，避免手掌缓慢单向移动（旋转）被误判为挥手。
@@ -164,9 +189,14 @@ export function createGestureController(video, onStatus) {
 
     if (hands.length === 0) {
       smoothOpen *= 0.9;
+      oneSmooth *= 0.9;
+      if (oneSmooth < 0.2) oneState = false;
       pinchWasActive = false;
       waveSamples = [];
-      return { hands: [], noHand: true, pinchActive: false, pinchPoint: null, wave: false };
+      return {
+        hands: [], noHand: true, pinchActive: false, pinchPoint: null, wave: false,
+        one: false,
+      };
     }
 
     const first = hands[0];
@@ -223,6 +253,19 @@ export function createGestureController(video, onStatus) {
     const pinchActive = distanceOk && notFist && !clearlyFist;
     pinchWasActive = pinchActive;
 
+    // ---- 比1平滑判定：快速响应 + 滞回保持（单帧误判不会打断爱心）----
+    const oneValue = isOneFinger(first) ? 1 : 0;
+    oneSmooth += (oneValue - oneSmooth) * (oneValue ? 0.6 : 0.28);
+    if (now > oneCooldownUntil) {
+      if (oneSmooth > 0.52 && !oneState) {
+        oneState = true;
+        oneCooldownUntil = now + 160;
+      } else if (oneSmooth < 0.22 && oneState) {
+        oneState = false;
+        oneCooldownUntil = now + 160;
+      }
+    }
+
     // 挥手：仅在没捏合时检测（捏合时手掌不张开，避免冲突）
     const wave = !pinchActive ? detectWave(palmX, smoothOpen, now) : false;
 
@@ -238,6 +281,7 @@ export function createGestureController(video, onStatus) {
       pinchPoint: pinchActive ? pinchPoint : null,
       pinchDistance,
       wave,
+      one: oneState,
     };
   }
 

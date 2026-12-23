@@ -21,6 +21,7 @@ document.querySelector('#app').innerHTML = `
         <div class="controls">
           <button class="control-btn primary" id="cameraBtn">开启手势控制</button>
           <button class="control-btn" id="spreadBtn">粒子散开</button>
+          <button class="control-btn heart-btn" id="heartBtn">💗 爱心模式</button>
           <button class="control-btn" id="photoUploadBtn">上传照片</button>
           <button class="control-btn" id="prevPhotoBtn" title="上一张照片（←）">◀ 上一张</button>
           <button class="control-btn" id="nextPhotoBtn" title="下一张照片（→）">下一张 ▶</button>
@@ -29,7 +30,7 @@ document.querySelector('#app').innerHTML = `
           <button class="control-btn" id="fullscreenBtn">全屏</button>
           <input id="photoInput" type="file" accept="image/*" multiple hidden>
         </div>
-        <p class="tip">捏合放大照片 · 松手回位 · 再捏合换下一张 · 最多 8 张 · ◀ ▶ / ← → · Esc 收起</p>
+        <p class="tip">比1（伸食指）变粉色爱心 · 握拳聚合 · 张掌散开 · 捏合放大照片 · 松手回位 · 最多 8 张</p>
       </div>
     </div>
   </div>
@@ -45,6 +46,7 @@ const sceneEl = $('#scene');
 const statusEl = $('#status');
 const cameraBtn = $('#cameraBtn');
 const spreadBtn = $('#spreadBtn');
+const heartBtn = $('#heartBtn');
 const photoUploadBtn = $('#photoUploadBtn');
 const photoInput = $('#photoInput');
 const prevPhotoBtn = $('#prevPhotoBtn');
@@ -84,7 +86,7 @@ const atmosphere = createAtmosphere(scene, renderer);
 
 // 3D 粒子圣诞树
 const cosmicTree = createParticleTree(scene, {
-  particleCount: 9500,
+  particleCount: 14000,
   height: 5.7,
   radius: 2.05,
   spreadRadius: 9,
@@ -105,6 +107,13 @@ let manualMode = false;     // 手动按钮模式（关摄像头时可用）
 let rotationVelocity = 0;
 let targetScale = 1;
 let prevPinch = false;      // 上一帧捏合状态，用于边沿检测（再次捏合→翻下一张）
+let heartManual = false;    // 手动爱心模式开关（无摄像头时可用）
+let heartGesture = false;   // 手势比1触发的爱心态
+let prevOne = false;        // 上一帧比1状态，用于状态栏提示
+let lastHandSeen = 0;       // 最近一次识别到手的时间（容忍单帧漏检）
+let heartActive = false;    // 当前是否处于爱心态
+let heartFrontUntil = 0;    // 爱心正面展示保持截止时刻
+let heartFrontAngle = 0;    // 爱心正面朝向的目标角度
 
 // ---- 摄像头 ----
 cameraBtn.addEventListener('click', async () => {
@@ -143,6 +152,16 @@ spreadBtn.addEventListener('click', () => {
   targetSpread = targetSpread < 0.5 ? 1 : 0;
   spreadBtn.textContent = targetSpread > 0.5 ? '粒子聚合' : '粒子散开';
   setStatus(targetSpread > 0.5 ? 'STAR FIELD · 星尘散开' : 'TREE · 圣诞树聚合');
+});
+
+// ---- 爱心模式手动按钮（无摄像头时也能体验）----
+heartBtn.addEventListener('click', () => {
+  heartManual = !heartManual;
+  heartBtn.classList.toggle('active', heartManual);
+  heartBtn.textContent = heartManual ? '💗 恢复圣诞树' : '💗 爱心模式';
+  setStatus(heartManual
+    ? 'HEART MODE · 梦幻粉红爱心（再点恢复圣诞树）'
+    : 'TREE · 已恢复圣诞树');
 });
 
 // ---- 照片上传 ----
@@ -320,6 +339,7 @@ function animate() {
   // ---- 手势识别 ----
   const g = gestures.detect(performance.now());
   if (g && !g.noHand) {
+    lastHandSeen = time;
     if (!manualMode) {
       targetSpread = g.spreadTarget;
     }
@@ -330,8 +350,18 @@ function animate() {
     // 双手缩放
     targetScale = g.scale;
 
+    // ---- 比1（伸食指）→ 梦幻粉红爱心 ----
+    heartGesture = Boolean(g.one);
+    if (heartGesture && !prevOne) {
+      setStatus('HEART · 梦幻粉红爱心 💗（松开食指恢复圣诞树）');
+    } else if (!heartGesture && prevOne) {
+      setStatus('TREE · 已恢复圣诞树');
+    }
+    prevOne = heartGesture;
+
     // ---- 照片交互：捏合放大 → 松手回位 → 再捏合下一张（轮播）----
-    photoGallery.handlePinch(Boolean(g.pinchActive), g.pinchPoint);
+    // 爱心态下不弹独立照片，让照片只以粒子形式融在心里
+    photoGallery.handlePinch(heartGesture || heartManual ? false : Boolean(g.pinchActive), g.pinchPoint);
     if (g.pinchActive && !prevPinch && photoGallery.selected) {
       const info = photoGallery.viewInfo;
       setStatus(info
@@ -342,6 +372,11 @@ function animate() {
   } else if (g && g.noHand) {
     if (!manualMode) targetSpread = 0;
     targetScale = 1;
+    // 容忍短暂漏检（<0.45s），避免比1时手一晃爱心就消失、要重新比一次
+    if (time - lastHandSeen > 0.45) {
+      heartGesture = false;
+      prevOne = false;
+    }
     photoGallery.releasePinch();
     prevPinch = false;
     if (gestures.isActive() && !photoGallery.isPinned) setStatus('SHOW YOUR HAND · 请出示手掌');
@@ -352,9 +387,33 @@ function animate() {
   cosmicTree.setSpread(spread);
   photoGallery.setSpread(spread);
 
-  // ---- 旋转：自动 + 手势动量 ----
-  rotationVelocity *= 0.94; // 阻尼
-  cosmicTree.group.rotation.y += 0.12 * delta + rotationVelocity * delta * 3;
+  // ---- 爱心态（手势比1 或 手动按钮，任一激活即变爱心）----
+  const heartOn = heartGesture || heartManual;
+  if (heartOn && !heartActive) {
+    // 触发瞬间：快速摆正到正面朝向镜头（最近的 2π 整数倍），先正面展示
+    heartFrontAngle = Math.round(cosmicTree.group.rotation.y / (Math.PI * 2)) * Math.PI * 2;
+    heartFrontUntil = time + 1.8;
+  }
+  heartActive = heartOn;
+  cosmicTree.setHeart(heartOn ? 1 : 0);
+  photoGallery.setHeart(cosmicTree.heart);
+
+  // ---- 旋转：爱心态先正面展示再缓慢转动；平时自动 + 手势动量 ----
+  if (heartOn) {
+    if (time < heartFrontUntil) {
+      rotationVelocity *= 0.75;
+      cosmicTree.group.rotation.y +=
+        (heartFrontAngle - cosmicTree.group.rotation.y) * (1 - Math.exp(-18 * delta));
+    } else {
+      // 爱心只在正面附近轻微摆动，不转到侧面（薄心形侧看会变成一条竖线）
+      rotationVelocity *= 0.85;
+      cosmicTree.group.rotation.y =
+        heartFrontAngle + Math.sin((time - heartFrontUntil) * 0.55) * 0.16;
+    }
+  } else {
+    rotationVelocity *= 0.94; // 阻尼
+    cosmicTree.group.rotation.y += 0.12 * delta + rotationVelocity * delta * 3;
+  }
 
   // ---- 缩放平滑 ----
   const curScale = cosmicTree.group.scale.x;

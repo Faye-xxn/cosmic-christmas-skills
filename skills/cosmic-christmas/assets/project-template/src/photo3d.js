@@ -150,6 +150,7 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
   let lastPinchEnd = 0;         // 上次松手时间，用于抖动冷却
   let disposed = false;
   let spread = 0;
+  let heart = 0;            // 爱心态进度：1 时隐藏独立卡片，只保留照片粒子融在心里
   const _camDir = new THREE.Vector3();
 
   // 采样参数：每张照片贡献的粒子数
@@ -353,7 +354,10 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
       texture,
       url,
       glow,
+      photoMesh: photo,
       baseScale: 1,
+      baseWidth: width,
+      baseHeight: height,
     };
 
     group.add(card);
@@ -467,9 +471,14 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
     const smooth = 1 - Math.exp(-5.5 * Math.min(delta, 0.05));
 
     // 屏幕中央前方的位置（选中放大用）：相机前方固定距离，永远在视野内
+    const viewDistance = 4.2;
     const centerFront = new THREE.Vector3(0, 0, 0);
     camera.getWorldDirection(_camDir);
-    centerFront.copy(camera.position).addScaledVector(_camDir, 4.2);
+    centerFront.copy(camera.position).addScaledVector(_camDir, viewDistance);
+
+    // 按当前视口尺寸计算放大上限：尽量占屏（约 68%），同时不超出屏幕边缘
+    const viewH = 2 * viewDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    const viewW = viewH * camera.aspect;
 
     for (const card of cards) {
       const selected = card === selectedCard;
@@ -480,15 +489,22 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
       spreadPos.y += spread * 0.15;
       const targetPos = selected ? centerFront : spreadPos;
 
-      // 散开时缩小到接近星星粒子大小，融入粒子；选中时移到中央放大
+      // 散开时缩小到接近星星粒子大小，融入粒子；选中时移动到中央大幅放大
       const restScale = 1 - spread * 0.62;           // 1 → 0.38
-      const targetScale = selected ? 3.6 : restScale;
+      const maxFit = Math.min(
+        (viewH * 0.68) / d.baseHeight,
+        (viewW * 0.68) / d.baseWidth
+      );
+      const targetScale = selected ? THREE.MathUtils.clamp(maxFit, 3.4, 7.6) : restScale;
       card.position.lerp(targetPos, smooth);
       const s = THREE.MathUtils.lerp(card.scale.x, targetScale, smooth);
       card.scale.setScalar(s);
 
+      // 爱心态：独立照片卡片与辉光一起淡出，照片以粒子形式融在爱心内
+      const heartFade = 1 - heart;
+      if (d.photoMesh) d.photoMesh.material.opacity = heartFade;
       if (d.glow) {
-        d.glow.material.opacity = selected ? 0.5 : 0.35 * (1 - spread * 0.5);
+        d.glow.material.opacity = (selected ? 0.5 : 0.35 * (1 - spread * 0.5)) * heartFade;
       }
 
       if (!selected) {
@@ -503,6 +519,10 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
 
   function setSpread(value) {
     spread = value;
+  }
+
+  function setHeart(value) {
+    heart = value;
   }
 
   function dispose() {
@@ -529,6 +549,7 @@ export function createPhotoGallery(scene, camera, renderer, tree) {
     closePhoto,
     update,
     setSpread,
+    setHeart,
     dispose,
     get count() { return cards.length; },
     get max() { return MAX_PHOTOS; },

@@ -137,6 +137,21 @@ button { font: inherit; }
   border-color: rgba(255,210,130,0.8);
   color: #ffe4b0;
 }
+.control-btn.heart-btn {
+  border-color: rgba(255,150,200,0.5);
+  color: #ffc2e0;
+}
+.control-btn.heart-btn:hover {
+  background: rgba(180,60,120,0.5);
+  border-color: rgba(255,180,220,0.9);
+  box-shadow: 0 0 20px rgba(255,110,180,0.5);
+}
+.control-btn.heart-btn.active {
+  background: linear-gradient(135deg, rgba(255,80,150,0.55), rgba(255,150,200,0.4));
+  border-color: rgba(255,190,225,0.95);
+  color: #fff0f7;
+  box-shadow: 0 0 24px rgba(255,110,180,0.6);
+}
 
 .tip {
   color: #8fa4cc;
